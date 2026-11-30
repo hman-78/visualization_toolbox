@@ -637,10 +637,15 @@ const _buildTimelineOption = function (data, config, tmpChartInstance, tmpChart)
     }
   }
 
-  // Hovering and selecting a legend entry share one effect: the category stays at full opacity and every other
-  // category is dimmed. Only opacity changes; every data item stays in place, so no bar is removed or moves.
-  // Pass null to show every category at full opacity.
+  // Hovering a legend entry, hovering a bar and selecting a legend entry share one effect: the category stays at full
+  // opacity and every other category is dimmed. Only opacity changes; every data item stays in place, so no bar is
+  // removed or moves. Pass null to show every category at full opacity.
+  let displayedCategory = null; // Category currently shown at full opacity (null = every category)
   function showCategoryAtFullOpacity(categoryName) {
+    if (categoryName === displayedCategory) {
+      return; // Already shown; skip restyling every data item
+    }
+    displayedCategory = categoryName;
     const seriesData = tmpChartInstance.getOption().series[0].data;
     const restyledSeriesData = seriesData.map(item => ({
       ...item,
@@ -661,9 +666,29 @@ const _buildTimelineOption = function (data, config, tmpChartInstance, tmpChart)
     });
   }
 
+  let pendingBarMouseoutReset = null; // Timer that restores the selection after the mouse leaves a bar
+
   // Hovering any legend entry previews its category, including one greyed out by another entry's selection
   tmpChartInstance.on('highlight', function (params) {
+    clearTimeout(pendingBarMouseoutReset);
     showCategoryAtFullOpacity(params.seriesName);
+  });
+
+  // Hovering a bar previews its category the same way, including a category dimmed by a legend selection
+  tmpChartInstance.on('mouseover', { seriesId: 'timelineData' }, function (params) {
+    clearTimeout(pendingBarMouseoutReset);
+    showCategoryAtFullOpacity(params.name);
+  });
+
+  // Leaving a bar returns to the selected category, or to every category when none is selected.
+  // Deferred so that moving straight onto another bar (mouseout then mouseover in the same event) restyles at most once.
+  tmpChartInstance.on('mouseout', { seriesId: 'timelineData' }, function () {
+    clearTimeout(pendingBarMouseoutReset);
+    pendingBarMouseoutReset = setTimeout(function () {
+      if (!tmpChartInstance.isDisposed()) {
+        showCategoryAtFullOpacity(selectedCategory);
+      }
+    }, 0);
   });
 
   // Leaving a legend entry returns to the selected category, or to every category when none is selected

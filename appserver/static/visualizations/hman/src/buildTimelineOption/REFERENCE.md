@@ -605,16 +605,21 @@ return computedOption;
 
 ## Event Handlers
 
-### Legend Hover and Selection
+### Legend and Bar Hover, Legend Selection
 
-Hovering and selecting a legend entry share one effect: the entry's category stays at full opacity and every other category is dimmed to `LEGEND_HOVER_DIMMED_OPACITY`. Only `itemStyle.opacity` changes. Every data item stays in the series, so no bar is removed and no bar moves.
+Hovering a legend entry, hovering a bar and selecting a legend entry share one effect: the category stays at full opacity and every other category is dimmed to `LEGEND_HOVER_DIMMED_OPACITY`. Only `itemStyle.opacity` changes. Every data item stays in the series, so no bar is removed and no bar moves.
 
-**State**: `selectedCategory` holds the category pinned by a legend click, or `null` when nothing is pinned.
+**State**:
+- `selectedCategory` holds the category pinned by a legend click, or `null` when nothing is pinned.
+- `displayedCategory` holds the category currently shown at full opacity, so repeated calls for the same category skip restyling.
+- `pendingBarMouseoutReset` holds the deferred reset scheduled when the mouse leaves a bar.
 
-**Shared helper**: `showCategoryAtFullOpacity(categoryName)` restyles every data item of the `timelineData` series. Passing `null` shows every category at full opacity.
+**Shared helper**: `showCategoryAtFullOpacity(categoryName)` restyles every data item of the `timelineData` series. Passing `null` shows every category at full opacity. It returns early when `categoryName` is already displayed.
 
 ```javascript
 function showCategoryAtFullOpacity(categoryName) {
+  if (categoryName === displayedCategory) return;
+  displayedCategory = categoryName;
   const seriesData = tmpChartInstance.getOption().series[0].data;
   const restyledSeriesData = seriesData.map(item => ({
     ...item,
@@ -634,6 +639,15 @@ function showCategoryAtFullOpacity(categoryName) {
 **Trigger**: `tmpChartInstance.on('highlight', ...)`, fired when the mouse enters a legend entry.
 
 Previews the hovered category with `showCategoryAtFullOpacity(params.seriesName)`. This also works for a legend entry greyed out by another entry's selection.
+
+#### Bar Mouseover and Mouseout Handlers
+
+**Trigger**: `tmpChartInstance.on('mouseover', { seriesId: 'timelineData' }, ...)` and `tmpChartInstance.on('mouseout', { seriesId: 'timelineData' }, ...)`, fired when the mouse enters or leaves a timeline bar.
+
+- **Mouseover** previews the bar's category with `showCategoryAtFullOpacity(params.name)`, including a category dimmed by a legend selection.
+- **Mouseout** schedules `showCategoryAtFullOpacity(selectedCategory)` with `setTimeout(..., 0)`. Moving straight onto another bar fires mouseout and mouseover in the same event, so the mouseover cancels the reset and the chart restyles at most once. Moving between bars of the same category does not restyle at all. The reset is skipped if the chart has been disposed.
+
+The tooltip is unaffected and stays visible while a bar is hovered.
 
 #### Downplay Event Handler
 
