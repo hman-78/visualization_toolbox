@@ -465,6 +465,12 @@ const _buildTimelineOption = function (data, config, tmpChartInstance, tmpChart)
       if (userDataZoom.type === 'slider' || (!userDataZoom.type)) {
         return { ...defaultSliderDataZoom, ...userDataZoom, filterMode: 'none' };
       }
+      if (userDataZoom.type === 'inside') {
+        // An inside dataZoom shows the 'grab' cursor over every undrawn spot of the plot area, including the gaps
+        // left by bars of a disabled category. Keep the normal cursor there, like over the bars; the dashboard can
+        // still set cursorGrab, and dragging to pan still shows 'grabbing'.
+        return { cursorGrab: 'default', ...userDataZoom, filterMode: 'none' };
+      }
       return { ...userDataZoom, filterMode: 'none' };
     });
   }
@@ -699,6 +705,14 @@ const _buildTimelineOption = function (data, config, tmpChartInstance, tmpChart)
       return;
     }
     showCategoryAtFullOpacity(params.seriesName);
+  });
+
+  // Keep the normal cursor over every timeline bar, whatever its state (dimmed, hovered, re-enabled, ...).
+  // zrender gives every drawn shape the pointer cursor and sets it at the start of each mousemove, before this
+  // event fires, so resetting it here wins within the same move. Disabled bars are not drawn, so the cursor over
+  // their gaps is already the normal one; the legend and toolbox keep their own cursor.
+  tmpChartInstance.on('mousemove', { seriesId: 'timelineData' }, function () {
+    tmpChartInstance.getZr().setCursorStyle('default');
   });
 
   // Hovering a bar previews its category the same way

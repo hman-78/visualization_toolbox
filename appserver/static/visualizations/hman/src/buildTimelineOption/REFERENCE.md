@@ -650,6 +650,14 @@ computedOption.series[0].renderItem = function (params, api) {
 
 The tooltip is unaffected and stays visible while a bar is hovered.
 
+#### Bar Mousemove Handler (cursor)
+
+**Trigger**: `tmpChartInstance.on('mousemove', { seriesId: 'timelineData' }, ...)`
+
+Keeps the normal cursor over every drawn bar, whatever its state (normal, dimmed, hovered, re-enabled). zrender gives every drawn shape the `pointer` cursor and applies it at the start of each mousemove, before this event fires, so calling `tmpChartInstance.getZr().setCursorStyle('default')` here wins within the same move. Custom series ignore a `cursor` property returned by `renderItem`, so the cursor cannot be set through the option. Disabled bars are not drawn, so nothing on the chart sets a cursor over their gaps. The legend and toolbox keep the pointer cursor.
+
+**Inside dataZoom**: an `inside` dataZoom shows the `grab` cursor over every undrawn spot of the plot area, which includes the gaps left by disabled bars. The builder therefore defaults `cursorGrab` to `'default'` for `inside` dataZoom entries from the dashboard option. A dashboard can still set `cursorGrab`, and dragging to pan still shows `cursorGrabbing` (`grabbing` by default).
+
 #### Legend Select Changed Handler
 
 **Trigger**: `tmpChartInstance.on('legendselectchanged', ...)`, fired when a legend entry is clicked.
