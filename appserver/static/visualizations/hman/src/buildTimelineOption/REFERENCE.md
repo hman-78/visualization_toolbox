@@ -79,7 +79,7 @@ let xAxisDataMinValue = '';          // Minimum x-axis timestamp
 let xAxisDataMaxValue = '';          // Maximum x-axis timestamp
 let xAxisStartDates = [];            // Collection of event start dates
 let yAxisListedHours = [];           // Hourly labels for y-axis (when splitByHour is enabled)
-let selectedCategory = null;         // Category pinned by a legend click (null = none)
+const disabledCategories = new Set(); // Categories disabled by a legend click; their bars are not drawn
 let hourlyIntervals = [];            // Hourly interval metadata
 ```
 
@@ -605,74 +605,65 @@ return computedOption;
 
 ## Event Handlers
 
-### Legend and Bar Hover, Legend Selection
+### Legend and Bar Hover, Disabling Categories
 
-Hovering a legend entry, hovering a bar and selecting a legend entry share one effect: the category stays at full opacity and every other category is dimmed to `LEGEND_HOVER_DIMMED_OPACITY`. Only `itemStyle.opacity` changes. Every data item stays in the series, so no bar is removed and no bar moves.
+**Hover**: hovering a legend entry or a bar keeps that category at full opacity and dims every other category to `LEGEND_HOVER_DIMMED_OPACITY`. Leaving restores every enabled category to full opacity. Only `itemStyle.opacity` changes, so no bar moves.
+
+**Click**: clicking a legend entry disables its category. ECharts greys out the entry, and the category's bars are no longer drawn, so they get no tooltip, hover effect or drilldown. The data items stay in the series, so every other bar keeps its position. Clicking the entry again enables the category. Several categories can be disabled at once.
 
 **State**:
-- `selectedCategory` holds the category pinned by a legend click, or `null` when nothing is pinned.
-- `displayedCategory` holds the category currently shown at full opacity, so repeated calls for the same category skip restyling.
+- `disabledCategories` (a `Set`) holds the categories whose legend entry is unselected. It starts from `legend.selected` (entries set to `false` in the dashboard option start disabled) and is rebuilt from `params.selected` on every legend click.
+- `displayedCategory` holds the category currently shown at full opacity (`null` = every enabled category), so repeated calls for the same category skip restyling.
 - `pendingBarMouseoutReset` holds the deferred reset scheduled when the mouse leaves a bar.
 
-**Shared helper**: `showCategoryAtFullOpacity(categoryName)` restyles every data item of the `timelineData` series. Passing `null` shows every category at full opacity. It returns early when `categoryName` is already displayed.
+**Not drawing disabled bars**: after the dashboard's `series[0]` is merged in, the final `renderItem` (built-in or from the dashboard option) is wrapped so it returns nothing for a disabled category:
 
 ```javascript
-function showCategoryAtFullOpacity(categoryName) {
-  if (categoryName === displayedCategory) return;
-  displayedCategory = categoryName;
-  const seriesData = tmpChartInstance.getOption().series[0].data;
-  const restyledSeriesData = seriesData.map(item => ({
-    ...item,
-    itemStyle: {
-      ...item.itemStyle,
-      opacity: categoryName === null || item.name === categoryName ? 1 : LEGEND_HOVER_DIMMED_OPACITY
-    }
-  }));
-  tmpChartInstance.setOption({
-    series: [{ id: 'timelineData', data: restyledSeriesData }]
-  }, { notMerge: false });
-}
+const renderTimelineItem = computedOption.series[0].renderItem;
+computedOption.series[0].renderItem = function (params, api) {
+  const dataItem = processedData[params.dataIndex];
+  if (dataItem && disabledCategories.has(dataItem.name)) {
+    return;
+  }
+  return renderTimelineItem.call(this, params, api);
+};
 ```
 
-#### Highlight Event Handler
+**Helpers**:
+- `styleDataItem(item, focusCategory)` returns the item with `itemStyle.opacity` set to 1 for `focusCategory` (or for every item when it is `null`) and to `LEGEND_HOVER_DIMMED_OPACITY` otherwise.
+- `restyleSeriesData(focusCategory)` applies `styleDataItem` to every data item of `timelineData` with one `setOption` call, which also re-runs `renderItem`.
+- `showCategoryAtFullOpacity(categoryName)` calls `restyleSeriesData` unless `categoryName` is already displayed.
 
-**Trigger**: `tmpChartInstance.on('highlight', ...)`, fired when the mouse enters a legend entry.
+#### Highlight and Downplay Event Handlers
 
-Previews the hovered category with `showCategoryAtFullOpacity(params.seriesName)`. This also works for a legend entry greyed out by another entry's selection.
+**Trigger**: `highlight` and `downplay`, fired when the mouse enters or leaves a legend entry.
+
+- `highlight` previews the entry's category with `showCategoryAtFullOpacity(params.seriesName)`. It does nothing for a disabled category.
+- `downplay` calls `showCategoryAtFullOpacity(null)`.
 
 #### Bar Mouseover and Mouseout Handlers
 
-**Trigger**: `tmpChartInstance.on('mouseover', { seriesId: 'timelineData' }, ...)` and `tmpChartInstance.on('mouseout', { seriesId: 'timelineData' }, ...)`, fired when the mouse enters or leaves a timeline bar.
+**Trigger**: `tmpChartInstance.on('mouseover', { seriesId: 'timelineData' }, ...)` and `tmpChartInstance.on('mouseout', { seriesId: 'timelineData' }, ...)`, fired when the mouse enters or leaves a drawn bar.
 
-- **Mouseover** previews the bar's category with `showCategoryAtFullOpacity(params.name)`, including a category dimmed by a legend selection.
-- **Mouseout** schedules `showCategoryAtFullOpacity(selectedCategory)` with `setTimeout(..., 0)`. Moving straight onto another bar fires mouseout and mouseover in the same event, so the mouseover cancels the reset and the chart restyles at most once. Moving between bars of the same category does not restyle at all. The reset is skipped if the chart has been disposed.
+- **Mouseover** previews the bar's category with `showCategoryAtFullOpacity(params.name)`.
+- **Mouseout** schedules `showCategoryAtFullOpacity(null)` with `setTimeout(..., 0)`. Moving straight onto another bar fires mouseout and mouseover in the same event, so the mouseover cancels the reset and the chart restyles at most once. Moving between bars of the same category does not restyle at all. The reset is skipped if the chart has been disposed.
 
 The tooltip is unaffected and stays visible while a bar is hovered.
-
-#### Downplay Event Handler
-
-**Trigger**: `tmpChartInstance.on('downplay', ...)`, fired when the mouse leaves a legend entry.
-
-Returns to the pinned state with `showCategoryAtFullOpacity(selectedCategory)`: the selected category's effect, or every category at full opacity when none is selected.
 
 #### Legend Select Changed Handler
 
 **Trigger**: `tmpChartInstance.on('legendselectchanged', ...)`, fired when a legend entry is clicked.
 
 **Logic**:
-1. Toggle the pin: clicking the selected entry unpins it, clicking any other entry pins that entry
-2. Grey out the other legend entries while a category is pinned, so the legend shows which one is selected
-3. Apply `showCategoryAtFullOpacity(selectedCategory)`
+1. Rebuild `disabledCategories` from `params.selected`, which holds the state of every entry after ECharts has toggled the clicked one
+2. Call `restyleSeriesData(null)` unconditionally, so `renderItem` runs again and stops (or resumes) drawing the changed category
 
-| Before click | Click on | Result |
-|---|---|---|
-| Nothing selected | `A` | `A` full, others dimmed (stays after the mouse leaves) |
-| `A` selected | `B` | `B` full, others dimmed |
-| `A` selected | `A` | Every category at full opacity |
+| Click on | Result |
+|---|---|
+| Enabled entry `A` | `A` greyed out in the legend, its bars no longer drawn |
+| Disabled entry `A` | `A` enabled again, its bars drawn |
 
-ECharts sends a legend click as `downplay`, `legendselectchanged`, then `highlight`, so the hover preview and the pinned state always agree while the mouse is on the entry.
-
-**Drilldown**: the click event handler below sets tokens only for categories whose legend entry is selected, so dimmed bars do not drill down while another category is pinned.
+ECharts sends a legend click as `downplay`, `legendselectchanged`, then `highlight`. After re-enabling a category the mouse is still on its entry, so the hover preview shows it until the mouse leaves.
 
 ---
 
