@@ -27,6 +27,7 @@ function resolveOptionalIntegerConfig(value, fallbackValue, propertyName, minimu
 
 function makeRenderItemForHour(bandHeight, processedData) {
   return function renderItemForHour(params, api) {
+
     // 1. Initialize the counter on the context object
     if (params.context.counter === undefined) {
       params.context.counter = 0;
@@ -145,7 +146,7 @@ const _buildTimelineOption = function (data, config, tmpChartInstance, tmpChart)
 
   // Extract
   let computedDimensions = data.fields.map(tmpField => tmpField.name);
-  let selectedCategory = null; // Category pinned by a legend click, or null when every category is shown at full opacity
+  const disabledCategories = new Set(); // Categories switched off by clicking their legend entry; their bars are not drawn
   let nrOfDataFieldsToBeCheckedFor = 4; // Minimum nr of fields required for this visualization to work in case the user is choosing to use splunk categorical colors
   let configColorDataIndexBinding;
 
@@ -464,6 +465,12 @@ const _buildTimelineOption = function (data, config, tmpChartInstance, tmpChart)
       if (userDataZoom.type === 'slider' || (!userDataZoom.type)) {
         return { ...defaultSliderDataZoom, ...userDataZoom, filterMode: 'none' };
       }
+      if (userDataZoom.type === 'inside') {
+        // An inside dataZoom shows the 'grab' cursor over every undrawn spot of the plot area, including the gaps
+        // left by bars of a disabled category. Keep the normal cursor there, like over the bars; the dashboard can
+        // still set cursorGrab, and dragging to pan still shows 'grabbing'.
+        return { cursorGrab: 'default', ...userDataZoom, filterMode: 'none' };
+      }
       return { ...userDataZoom, filterMode: 'none' };
     });
   }
@@ -588,6 +595,20 @@ const _buildTimelineOption = function (data, config, tmpChartInstance, tmpChart)
     };
   }
 
+  // Bars of a category disabled through its legend entry are not drawn, whether the built-in renderItem or one from
+  // the dashboard option is used. The data item stays in the series, so no other bar moves, and an undrawn bar gets no
+  // tooltip, hover effect or drilldown.
+  const renderTimelineItem = computedOption.series[0].renderItem;
+  if (typeof renderTimelineItem === 'function') {
+    computedOption.series[0].renderItem = function (params, api) {
+      const dataItem = processedData[params.dataIndex];
+      if (dataItem && disabledCategories.has(dataItem.name)) {
+        return;
+      }
+      return renderTimelineItem.call(this, params, api);
+    };
+  }
+
   processedLegends.forEach((el) => {
     computedOption.series.push({
       type: 'line',
@@ -637,59 +658,96 @@ const _buildTimelineOption = function (data, config, tmpChartInstance, tmpChart)
     }
   }
 
-  // Hovering and selecting a legend entry share one effect: the category stays at full opacity and every other
-  // category is dimmed. Only opacity changes; every data item stays in place, so no bar is removed or moves.
-  // Pass null to show every category at full opacity.
-  function showCategoryAtFullOpacity(categoryName) {
+  // Focus style for one data item: focusCategory stays at full opacity and every other category is dimmed
+  // (null = every category at full opacity). Disabled categories are skipped by renderItem, so their opacity is unused.
+  function styleDataItem(item, focusCategory) {
+    const opacity = focusCategory === null || item.name === focusCategory ? 1 : LEGEND_HOVER_DIMMED_OPACITY;
+    return { ...item, itemStyle: { ...item.itemStyle, opacity } };
+  }
+
+  // Categories whose legend entry starts unselected (legend.selected from the dashboard option) start disabled
+  Object.entries(computedOption.legend.selected || {}).forEach(([name, isSelected]) => {
+    if (isSelected === false) {
+      disabledCategories.add(name);
+    }
+  });
+
+  // Hovering a legend entry and hovering a bar share one effect: the category stays at full opacity and every other
+  // enabled category is dimmed. Every data item stays in place, so no bar moves.
+  let displayedCategory = null; // Category currently shown at full opacity (null = every enabled category)
+  function restyleSeriesData(focusCategory) {
+    displayedCategory = focusCategory;
     const seriesData = tmpChartInstance.getOption().series[0].data;
-    const restyledSeriesData = seriesData.map(item => ({
-      ...item,
-      itemStyle: {
-        ...item.itemStyle,
-        opacity: categoryName === null || item.name === categoryName ? 1 : LEGEND_HOVER_DIMMED_OPACITY
-      }
-    }));
     tmpChartInstance.setOption({
       series: [
         {
           id: 'timelineData',
-          data: restyledSeriesData
+          data: seriesData.map(item => styleDataItem(item, focusCategory))
         }
       ]
     }, {
       notMerge: false, // Merges only the data property of the first item from series array with the existing echart options
     });
   }
+  function showCategoryAtFullOpacity(categoryName) {
+    if (categoryName === displayedCategory) {
+      return; // Already shown; skip restyling every data item
+    }
+    restyleSeriesData(categoryName);
+  }
 
-  // Hovering any legend entry previews its category, including one greyed out by another entry's selection
+  let pendingBarMouseoutReset = null; // Timer that restores every category after the mouse leaves a bar
+
+  // Hovering a legend entry previews its category. A disabled category has nothing to preview.
   tmpChartInstance.on('highlight', function (params) {
+    clearTimeout(pendingBarMouseoutReset);
+    if (disabledCategories.has(params.seriesName)) {
+      return;
+    }
     showCategoryAtFullOpacity(params.seriesName);
   });
 
-  // Leaving a legend entry returns to the selected category, or to every category when none is selected
-  tmpChartInstance.on('downplay', function () {
-    showCategoryAtFullOpacity(selectedCategory);
+  // Keep the normal cursor over every timeline bar, whatever its state (dimmed, hovered, re-enabled, ...).
+  // zrender gives every drawn shape the pointer cursor and sets it at the start of each mousemove, before this
+  // event fires, so resetting it here wins within the same move. Disabled bars are not drawn, so the cursor over
+  // their gaps is already the normal one; the legend and toolbox keep their own cursor.
+  tmpChartInstance.on('mousemove', { seriesId: 'timelineData' }, function () {
+    tmpChartInstance.getZr().setCursorStyle('default');
   });
 
-  // Clicking a legend entry pins its hover effect. Clicking the selected entry again unpins it.
-  // Clicking another entry moves the selection to that entry.
-  tmpChartInstance.on('legendselectchanged', function (params) {
-    const legendName = params.name;
-    selectedCategory = selectedCategory === legendName ? null : legendName;
+  // Hovering a bar previews its category the same way
+  tmpChartInstance.on('mouseover', { seriesId: 'timelineData' }, function (params) {
+    clearTimeout(pendingBarMouseoutReset);
+    showCategoryAtFullOpacity(params.name);
+  });
 
-    // Grey out the other legend entries while a category is selected, so the legend shows which one is pinned
-    const selectedLegends = {};
-    Object.keys(params.selected).forEach(name => {
-      selectedLegends[name] = selectedCategory === null || name === selectedCategory;
-    });
-    tmpChartInstance.setOption({
-      legend: {
-        selected: selectedLegends
+  // Leaving a bar shows every enabled category at full opacity again.
+  // Deferred so that moving straight onto another bar (mouseout then mouseover in the same event) restyles at most once.
+  tmpChartInstance.on('mouseout', { seriesId: 'timelineData' }, function () {
+    clearTimeout(pendingBarMouseoutReset);
+    pendingBarMouseoutReset = setTimeout(function () {
+      if (!tmpChartInstance.isDisposed()) {
+        showCategoryAtFullOpacity(null);
       }
-    }, {
-      notMerge: false // Merges only the legend selection into the existing echart options
+    }, 0);
+  });
+
+  // Leaving a legend entry shows every enabled category at full opacity again
+  tmpChartInstance.on('downplay', function () {
+    showCategoryAtFullOpacity(null);
+  });
+
+  // Clicking a legend entry disables its category: its bars are no longer drawn and get no tooltip, hover effect or
+  // drilldown, while every other bar stays where it is. Clicking the entry again enables the category.
+  // ECharts greys out the entry itself; params.selected holds the state of every entry after the click.
+  tmpChartInstance.on('legendselectchanged', function (params) {
+    disabledCategories.clear();
+    Object.entries(params.selected).forEach(([name, isSelected]) => {
+      if (!isSelected) {
+        disabledCategories.add(name);
+      }
     });
-    showCategoryAtFullOpacity(selectedCategory);
+    restyleSeriesData(null); // Always re-render: the disabled set changed even if the displayed category did not
   });
 
   // After clicking an ECharts custom visualisation rectangle (from timeline) the tokens will be populated, and Splunk will either run the linked search or navigate to another dashboard depending on the xml dashboard definition.

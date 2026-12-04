@@ -101,6 +101,8 @@ Splunk's `now()`, `relative_time()`, and `strptime()` all return seconds; the vi
 | `timeline_bandGap` | `8` | Vertical gap in px between rows |
 | `timeline_splitByHour` | `false` | Rotate to hourly rows; requires a `<form>` with a time picker whose **token is exactly `time_range`** (max 24 h) |
 
+Use these names exactly, with an underscore. Splunk passes an option to a custom visualization only if its name has no dot after `visualization_toolbox.hman.`, so a name such as `timeline.bandHeight` never reaches the chart and the default is used.
+
 Canvas height is auto-computed as `(bandHeight + bandGap) × numberOfRows + gridTop + gridBottom`. Set the panel `height` option generously.
 
 Only `tooltip`, `grid`, and `dataZoom` are customisable via the option string; `xAxis`, `yAxis`, `series`, and `legend` are built automatically.
